@@ -2111,7 +2111,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let (_, color) = self.presented.color();
             if frame.own_pass || !sized || frame.region != whole || size.0 == 0 || size.1 == 0 {
                 Some(Reason::Size)
-            } else if !color.is_identity() {
+            } else if !ring && !color.is_identity() {
                 Some(Reason::Colour)
             } else if frame.cursor && !ring {
                 // With a peer the pointer is the peer's to compose: a ring frame has no cursor.
@@ -2120,11 +2120,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 Some(Reason::Overlay)
             } else if !queued {
                 Some(Reason::CpuWritten)
-            } else if if ring {
-                super::plane_ring::drm_format(surface.pixel_format()).is_none()
-            } else {
-                surface.pixel_format() != BGRA8_UNORM
-            } {
+            } else if !ring && surface.pixel_format() != BGRA8_UNORM {
                 Some(Reason::Format)
             } else {
                 None
@@ -2166,7 +2162,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     });
                     None
                 } else {
-                    self.ring_copy(surface)
+                    self.ring_copy(frame.drawable)
                 }
             }
             (None, None) if reims_vgpu_window::export_requested() => {
@@ -2228,23 +2224,22 @@ struct Ringed {
 
 #[cfg(target_os = "linux")]
 impl<P: ApiPlatform> ScanoutDraw<P> {
-    /// Copies `surface`, the presented frame, on the GPU into the plane's ring's next free
-    /// surface, waits for the copy, and gives the slot (`plane_ring`); `None` where the ring is
-    /// made not, or every slot is shown or awaited (the frame is skipped, counted), or the copy
-    /// is refused. The presents the frame took are let go of as a draw's are
+    /// Draws the presented frame, as the window's own pass draws it (colour and format
+    /// converted, the surface sampled), on the GPU into the plane's ring's next free surface
+    /// instead of the swapchain's image, waits for the draw, and gives the slot (`plane_ring`);
+    /// `None` where the ring is made not, or every slot is shown or awaited (the frame is skipped,
+    /// counted), or the draw is refused. The presents the frame took are let go of as a draw's are
     /// ([`DrawnPresents::after`]).
-    fn ring_copy(&self, surface: &P::Texture) -> Option<Ringed> {
+    fn ring_copy(&self, drawable: (u64, u64)) -> Option<Ringed> {
         use super::plane_ring::Ring;
         use reims_vgpu_vulkan::answer::{count_kind, count_kind_by};
-        let size = (surface.width(), surface.height());
         let mut ring = self.ring.lock();
-        let format = surface.pixel_format();
-        if ring.as_ref().is_some_and(|r| r.size != size || r.format != format) {
+        if ring.as_ref().is_some_and(|r| r.size != drawable) {
             // Another size: the slots the route holds stay alive with their holds until released.
             *ring = None;
         }
         if ring.is_none() {
-            *ring = Ring::make(&self.device, size, format);
+            *ring = Ring::make(&self.device, drawable, 80);
             if ring.is_none() {
                 count_kind("window-ring-refused");
                 return None;
@@ -2256,38 +2251,28 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return None;
         };
         let slot = &ring.slots[at];
-        let drawn = self.presented.drawn();
-        let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
-        let blit = no_catch(command_buffer.blit_encoder(OnFault::Die))?;
-        let blit = Open::new(blit, end_blit::<P>);
-        let copied = no_catch(blit.get().encode(
-            OnFault::Die,
-            BlitCmd::CopyTextureRegion {
-                source_texture: surface,
-                source_slice: 0,
-                source_level: 0,
-                source_origin: MtlOrigin::new(0, 0, 0),
-                source_size: MtlSize::new(size.0, size.1, 1),
-                destination_texture: &slot.texture,
-                destination_slice: 0,
-                destination_level: 0,
-                destination_origin: MtlOrigin::new(0, 0, 0),
-            },
-        ))
-        .recorded();
-        blit.end();
-        if !copied {
-            count_kind("window-ring-copy-refused");
-            return None;
-        }
-        let timed = move |info: CompletedInfo| {
-            if let Some((start, end)) = info.gpu_times_ns {
-                count_kind_by("window-ring-copy-gpu-ns", end.saturating_sub(start));
-            }
+        let whole = PixelRect {
+            x: 0,
+            y: 0,
+            width: drawable.0,
+            height: drawable.1,
         };
-        no_catch(command_buffer.add_completed_handler(OnFault::Die, Box::new(timed)));
-        drawn.after(&command_buffer);
-        no_catch(command_buffer.commit(OnFault::Die));
+        let committed = self.scoped(|| {
+            let (command_buffer, presents) = self.encode(&slot.texture, whole, None, None)?;
+            let timed = Box::new(|info: CompletedInfo| {
+                if let Some((start, end)) = info.gpu_times_ns {
+                    count_kind_by("window-ring-copy-gpu-ns", end.saturating_sub(start));
+                }
+            });
+            no_catch(command_buffer.add_completed_handler(OnFault::Die, timed));
+            presents.after(&command_buffer);
+            no_catch(command_buffer.commit(OnFault::Die));
+            Some(command_buffer)
+        });
+        let Some(command_buffer) = committed else {
+            count_kind("window-ring-draw-refused");
+            return None;
+        };
         // The compositor reads the slot only once the GPU has written it: a frame is finished
         // when this returns.
         no_catch(command_buffer.wait_until_completed(OnFault::Die));

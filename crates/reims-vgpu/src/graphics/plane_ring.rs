@@ -73,6 +73,7 @@ pub(crate) struct Ring<P: Platform> {
     /// The frame's size in pixels.
     pub(crate) size: (u64, u64),
     /// Its Metal pixel format.
+    #[expect(dead_code, reason = "the ring's surfaces' format, for its logs")]
     pub(crate) format: u64,
     /// The slots.
     pub(crate) slots: Vec<Slot<P>>,
