@@ -2107,7 +2107,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 width: frame.drawable.0,
                 height: frame.drawable.1,
             };
-            let sized = (surface.width(), surface.height()) == frame.drawable;
+            // A ring slot is made the surface's own size, so a window of another size (a fractional scale) takes it too.
+            let sized = ring || (surface.width(), surface.height()) == frame.drawable;
             let (_, color) = self.presented.color();
             if frame.own_pass || !sized || frame.region != whole || size.0 == 0 || size.1 == 0 {
                 Some(Reason::Size)
@@ -2162,7 +2163,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     });
                     None
                 } else {
-                    self.ring_copy(frame.drawable)
+                    self.ring_copy((surface.width(), surface.height()))
                 }
             }
             (None, None) if reims_vgpu_window::export_requested() => {
