@@ -2261,7 +2261,19 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let (command_buffer, presents) = self.encode(&slot.texture, whole, None, None)?;
             let timed = Box::new(|info: CompletedInfo| {
                 if let Some((start, end)) = info.gpu_times_ns {
-                    count_kind_by("window-ring-copy-gpu-ns", end.saturating_sub(start));
+                    let ns = end.saturating_sub(start);
+                    count_kind_by("window-ring-copy-gpu-ns", ns);
+                    // The distribution of a draw's GPU time, by bucket, for a median and a 95th.
+                    count_kind(match ns {
+                        0..500_000 => "window-ring-gpu-0-0.5ms",
+                        500_000..1_000_000 => "window-ring-gpu-0.5-1ms",
+                        1_000_000..1_500_000 => "window-ring-gpu-1-1.5ms",
+                        1_500_000..2_000_000 => "window-ring-gpu-1.5-2ms",
+                        2_000_000..3_000_000 => "window-ring-gpu-2-3ms",
+                        3_000_000..5_000_000 => "window-ring-gpu-3-5ms",
+                        5_000_000..10_000_000 => "window-ring-gpu-5-10ms",
+                        _ => "window-ring-gpu-10ms-up",
+                    });
                 }
             });
             no_catch(command_buffer.add_completed_handler(OnFault::Die, timed));
@@ -2277,6 +2289,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         // when this returns.
         no_catch(command_buffer.wait_until_completed(OnFault::Die));
         count_kind("window-ring-copies");
+        if let Some(map) = &slot.map {
+            static SEQ: AtomicU64 = AtomicU64::new(1);
+            map.write(SEQ.fetch_add(1, Ordering::Relaxed));
+        }
         Some(Ringed {
             key: slot.key,
             life: Arc::clone(&slot.life),

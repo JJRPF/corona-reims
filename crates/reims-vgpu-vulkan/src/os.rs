@@ -316,3 +316,29 @@ pub(crate) mod tests {
         }
     }
 }
+
+/// A shared read-write mapping of `bytes` of `fd` from 0 (a test's stamp of a frame in a dma-buf),
+/// unmapped by [`unmap`]; `None` where the kernel refuses.
+#[cfg(target_os = "linux")]
+pub fn map_shared(fd: std::os::fd::BorrowedFd<'_>, bytes: usize) -> Option<*mut u8> {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: a shared mapping of a file the caller owns, its failure checked.
+    let at = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            bytes,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            fd.as_raw_fd(),
+            0,
+        )
+    };
+    (at != libc::MAP_FAILED).then(|| at.cast())
+}
+
+/// Unmaps what [`map_shared`] mapped.
+#[cfg(target_os = "linux")]
+pub fn unmap(at: *mut u8, bytes: usize) {
+    // SAFETY: a mapping of `bytes` made by `map_shared`.
+    unsafe { libc::munmap(at.cast(), bytes) };
+}

@@ -51,6 +51,41 @@ pub(crate) fn drm_format(format: u64) -> Option<reims_vgpu_window::direct::Fourc
 /// Keys of the ring's slots: above any a texture's own plane names.
 static KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 62);
 
+/// A CPU mapping of a slot, for the stamp (`REIMS_VGPU_WINDOW_EXPORT_STAMP`): each frame's number
+/// written into the slot's first two pixels once its draw is done, so a peer can tell a frame
+/// rewritten while it was shown (a tear) and a frame that went backwards (stale) from the pixels.
+pub(crate) struct StampMap(*mut u8, usize);
+
+// SAFETY: a shared mapping of a dma-buf, written by one thread a frame, read by the peer.
+unsafe impl Send for StampMap {}
+// SAFETY: as above.
+unsafe impl Sync for StampMap {}
+
+impl StampMap {
+    fn of(file: &std::os::fd::OwnedFd, bytes: usize) -> Option<StampMap> {
+        use std::os::fd::AsFd as _;
+        reims_vgpu_vulkan::os::map_shared(file.as_fd(), bytes).map(|at| StampMap(at, bytes))
+    }
+
+    /// Writes frame `n` into the first 8 bytes.
+    pub(crate) fn write(&self, n: u64) {
+        // SAFETY: the mapping is at least 8 bytes and page-aligned.
+        unsafe { self.0.cast::<u64>().write_volatile(n) };
+    }
+}
+
+impl Drop for StampMap {
+    fn drop(&mut self) {
+        reims_vgpu_vulkan::os::unmap(self.0, self.1);
+    }
+}
+
+/// Whether frames are stamped (a test's check, not for a user).
+pub(crate) fn stamping() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REIMS_VGPU_WINDOW_EXPORT_STAMP").is_some())
+}
+
 /// One exported surface of the ring.
 pub(crate) struct Slot<P: Platform> {
     /// The surface's texture, which a copy writes.
@@ -66,6 +101,8 @@ pub(crate) struct Slot<P: Platform> {
     pub(crate) hold: Arc<DisplayHold>,
     /// Its buffer's layout.
     pub(crate) layout: PlaneLayout,
+    /// Its stamp's mapping, where frames are stamped.
+    pub(crate) map: Option<StampMap>,
 }
 
 /// The ring, for one size of frame.
@@ -111,6 +148,12 @@ impl<P: Platform> Ring<P> {
                 (width, height),
                 (0, u32::try_from(pitch).ok()?),
             );
+            let map = if stamping() {
+                let exported = made.memory.export().ok()?;
+                StampMap::of(&exported.fd, usize::try_from(exported.allocation_size).ok()?)
+            } else {
+                None
+            };
             slots.push(Slot {
                 texture,
                 memory: made.memory,
@@ -118,6 +161,7 @@ impl<P: Platform> Ring<P> {
                 life: Arc::new(()),
                 hold: Arc::new(DisplayHold::of_no_block()),
                 layout,
+                map,
             });
         }
         Some(Ring {
