@@ -32,7 +32,7 @@ use super::DisplayHold;
 use crate::entry::no_catch;
 
 /// How many surfaces the ring keeps: one shown, one the compositor may still read, one to write.
-const SLOTS: usize = 3;
+const SLOTS: usize = 5;
 
 /// `ShaderRead | ShaderWrite | RenderTarget | PixelFormatView`.
 const USAGE: u64 = 1 | 2 | 4 | 16;
