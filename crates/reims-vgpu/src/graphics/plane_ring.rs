@@ -37,8 +37,15 @@ const SLOTS: usize = 3;
 /// `ShaderRead | ShaderWrite | RenderTarget | PixelFormatView`.
 const USAGE: u64 = 1 | 2 | 4 | 16;
 
-/// `MTLPixelFormatBGRA8Unorm`.
-const BGRA8_UNORM: u64 = 80;
+/// The DRM format a ring surface of Metal pixel format `format` is shown as, where there is one:
+/// `MTLPixelFormatBGRA8Unorm` (80) is `XRGB8888` in memory, `RGBA8Unorm` (70) `XBGR8888`.
+pub(crate) fn drm_format(format: u64) -> Option<reims_vgpu_window::direct::Fourcc> {
+    match format {
+        80 => Some(XRGB8888),
+        70 => Some(u32::from_le_bytes(*b"XB24")),
+        _ => None,
+    }
+}
 
 /// Keys of the ring's slots: above any a texture's own plane names.
 static KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 62);
@@ -64,6 +71,8 @@ pub(crate) struct Slot<P: Platform> {
 pub(crate) struct Ring<P: Platform> {
     /// The frame's size in pixels.
     pub(crate) size: (u64, u64),
+    /// Its Metal pixel format.
+    pub(crate) format: u64,
     /// The slots.
     pub(crate) slots: Vec<Slot<P>>,
     /// Where the next search for a free slot starts, so the slots take turns.
@@ -72,9 +81,10 @@ pub(crate) struct Ring<P: Platform> {
 
 impl<P: Platform> Ring<P> {
     /// A ring of surfaces of `size` on `device`; `None` where the platform makes any not.
-    pub(crate) fn make(device: &P::Device, size: (u64, u64)) -> Option<Ring<P>> {
+    pub(crate) fn make(device: &P::Device, size: (u64, u64), format: u64) -> Option<Ring<P>> {
+        let fourcc = drm_format(format)?;
         let plane = SurfacePlaneDesc {
-            pixel_format: BGRA8_UNORM,
+            pixel_format: format,
             width: size.0,
             height: size.1,
             usage: USAGE,
@@ -94,7 +104,7 @@ impl<P: Platform> Ring<P> {
             let texture = made.planes.into_iter().next()?;
             let pitch = made.memory.layout().first()?.row_pitch;
             let layout = PlaneLayout::single(
-                XRGB8888,
+                fourcc,
                 0,
                 (width, height),
                 (0, u32::try_from(pitch).ok()?),
@@ -110,6 +120,7 @@ impl<P: Platform> Ring<P> {
         }
         Some(Ring {
             size,
+            format,
             slots,
             next: 0,
         })

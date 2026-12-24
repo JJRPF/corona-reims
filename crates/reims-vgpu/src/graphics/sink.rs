@@ -2100,7 +2100,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         );
         // What of the frame's own state rules the plane out, where it shows `surface`
         // (`queued`: every write of its bytes is the platform's queued work).
-        let blocked_for = |surface: &P::Texture, queued: bool| {
+        let blocked_for = |surface: &P::Texture, queued: bool, ring: bool| {
             let whole = PixelRect {
                 x: 0,
                 y: 0,
@@ -2113,13 +2113,18 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 Some(Reason::Size)
             } else if !color.is_identity() {
                 Some(Reason::Colour)
-            } else if frame.cursor {
+            } else if frame.cursor && !ring {
+                // With a peer the pointer is the peer's to compose: a ring frame has no cursor.
                 Some(Reason::Cursor)
             } else if frame.overlay {
                 Some(Reason::Overlay)
             } else if !queued {
                 Some(Reason::CpuWritten)
-            } else if surface.pixel_format() != BGRA8_UNORM {
+            } else if if ring {
+                super::plane_ring::drm_format(surface.pixel_format()).is_none()
+            } else {
+                surface.pixel_format() != BGRA8_UNORM
+            } {
                 Some(Reason::Format)
             } else {
                 None
@@ -2132,8 +2137,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 if !route.peer_may_be() {
                     reims_vgpu_vulkan::answer::count_kind("window-ring-no-peer");
                     None
-                } else if let Some(why) = blocked_for(surface, true) {
+                } else if let Some(why) = blocked_for(surface, true, true) {
                     // Counted by reason, so the counts say why a frame took no copy.
+                    if why == Reason::Format {
+                        log::info!(
+                            target: "reims_vgpu::graphics",
+                            "the window's plane ring takes no frame of pixel format {}",
+                            surface.pixel_format()
+                        );
+                    }
                     reims_vgpu_vulkan::answer::count_kind(match why {
                         Reason::Size => "window-ring-blocked-size",
                         Reason::Colour => "window-ring-blocked-colour",
@@ -2177,7 +2189,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         };
         let blocked = exported.as_ref().and_then(|(surface, _)| {
             let queued = (shown.as_ref()).is_some_and(|(_, _, hold)| hold.queued);
-            blocked_for(surface, queued)
+            blocked_for(surface, queued, false)
         });
         let took = route.frame(Frame {
             now,
@@ -2216,12 +2228,13 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         use reims_vgpu_vulkan::answer::{count_kind, count_kind_by};
         let size = (surface.width(), surface.height());
         let mut ring = self.ring.lock();
-        if ring.as_ref().is_some_and(|r| r.size != size) {
+        let format = surface.pixel_format();
+        if ring.as_ref().is_some_and(|r| r.size != size || r.format != format) {
             // Another size: the slots the route holds stay alive with their holds until released.
             *ring = None;
         }
         if ring.is_none() {
-            *ring = Ring::make(&self.device, size);
+            *ring = Ring::make(&self.device, size, format);
             if ring.is_none() {
                 count_kind("window-ring-refused");
                 return None;
