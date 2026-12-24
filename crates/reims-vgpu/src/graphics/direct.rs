@@ -321,6 +321,9 @@ pub(crate) struct DirectRoute {
     applied: Option<u64>,
     /// The serial of the compositor's latest feedback the route read.
     serial: u64,
+    /// The feedback serial when the route was forced off: a later one (a peer of a socket plane
+    /// that said hello again) lets it show frames again.
+    forced_serial: u64,
     /// The kinds of line the route has logged: each once a route, counted every time.
     logged: Vec<&'static str>,
 }
@@ -339,6 +342,7 @@ impl DirectRoute {
             detached_at: None,
             applied: None,
             serial: 0,
+            forced_serial: 0,
             logged: Vec::new(),
         }
     }
@@ -430,8 +434,21 @@ impl DirectRoute {
 
     /// Whether the plane may still show frames: it is not known to have no peer. Before its first
     /// frame the plane has not been asked, and is taken to have one.
-    pub(crate) fn peer_may_be(&self) -> bool {
-        matches!(self.off, Off::No) && !self.ready.as_ref().is_some_and(Result::is_err)
+    pub(crate) fn peer_may_be(&mut self) -> bool {
+        self.recoverable() && !self.ready.as_ref().is_some_and(Result::is_err)
+    }
+
+    /// Whether the route is on, or is off only until the plane's next feedback (a socket plane's
+    /// peer that came back and said hello again) and that has come.
+    fn recoverable(&mut self) -> bool {
+        let after = match self.off {
+            Off::No => return true,
+            Off::Late { serial, .. } => serial,
+            Off::Forced => self.forced_serial,
+        };
+        self.ready.as_ref().is_some_and(Result::is_ok)
+            && self.replaced.is_empty()
+            && self.plane.feedback().map(|f| f.serial).is_some_and(|now| now > after)
     }
 
     /// Whether the route waits on a release, the one state in which a look can answer a deadline
@@ -530,6 +547,7 @@ impl DirectRoute {
                 );
             }
         }
+        self.forced_serial = self.serial;
         self.off = Off::Forced;
     }
 
@@ -604,7 +622,12 @@ impl DirectRoute {
         here: &dyn Fn((u32, u32)) -> Option<bool>,
     ) -> Result<BufferId, Reason> {
         match self.off {
-            Off::Forced => return Err(Reason::LateRelease),
+            Off::Forced => {
+                if !self.recoverable() {
+                    return Err(Reason::LateRelease);
+                }
+                self.off = Off::No;
+            }
             Off::Late { serial, .. } => {
                 let fresh = (self.ready.as_ref().is_some_and(Result::is_ok))
                     .then(|| self.plane.feedback().map(|f| f.serial))
