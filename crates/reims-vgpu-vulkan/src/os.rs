@@ -60,6 +60,13 @@ pub use compile_helper::{GuestRamHeld, hold_guest_ram};
 /// (`os/linux/vm.rs`).
 #[cfg(target_os = "linux")]
 pub use host_os::RegionMemory;
+/// The host's page size, which a dma-buf of host pages is made in.
+#[cfg(target_os = "linux")]
+pub fn host_page_size() -> u64 {
+    // SAFETY: a sysconf query, which cannot fail for this name.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    u64::try_from(size).unwrap_or(4096)
+}
 #[cfg(test)]
 pub(crate) use host_os::allocate_aliasable;
 /// The calling thread keeps its whole name for the pacing line, which Linux cuts at 15 bytes

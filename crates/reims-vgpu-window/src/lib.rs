@@ -105,3 +105,11 @@ pub use screens::HostScreen;
 
 #[cfg(test)]
 mod features;
+
+/// Whether a peer was asked for to take the window's frames, `REIMS_VGPU_WINDOW_EXPORT` naming
+/// its socket (`native/linux/socket_plane.rs`): what the graphics device asks before it names a
+/// surface it could export, so nothing changes where none is.
+#[cfg(target_os = "linux")]
+pub fn export_requested() -> bool {
+    std::env::var_os("REIMS_VGPU_WINDOW_EXPORT").is_some_and(|v| !v.is_empty())
+}
