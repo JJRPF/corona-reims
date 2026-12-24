@@ -108,11 +108,19 @@ mod features;
 
 /// Whether a peer was asked for to take the window's frames, `REIMS_VGPU_WINDOW_EXPORT` naming
 /// its socket (`native/linux/socket_plane.rs`): what the graphics device asks before it copies a
-/// frame for the plane, so nothing changes where none is.
-#[cfg(target_os = "linux")]
+/// frame for the plane, so nothing changes where none is; and what keeps the window drawing while
+/// the OS calls it hidden, as the peer shows the frames and the user never sees this window.
 pub fn export_requested() -> bool {
-    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ASKED.get_or_init(|| {
-        std::env::var_os("REIMS_VGPU_WINDOW_EXPORT").is_some_and(|v| !v.is_empty())
-    })
+    #[cfg(target_os = "linux")]
+    {
+        static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ASKED.get_or_init(|| {
+            std::env::var_os("REIMS_VGPU_WINDOW_EXPORT").is_some_and(|v| !v.is_empty())
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
+

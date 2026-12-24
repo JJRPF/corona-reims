@@ -276,7 +276,8 @@ impl Surface {
     pub(crate) fn set_visible(&self, visible: bool) {
         self.update(|s| {
             s.dirty |= visible;
-            s.visible = visible;
+            // With a peer showing the frames this window is never seen: it draws while hidden.
+            s.visible = visible || crate::export_requested();
         });
     }
 
