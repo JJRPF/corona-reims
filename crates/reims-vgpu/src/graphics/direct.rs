@@ -114,6 +114,17 @@ use super::DisplayHold;
 /// replaced it.
 pub(crate) const LATE: f64 = 0.5;
 
+/// [`LATE`] where a peer takes the window's frames (`REIMS_VGPU_WINDOW_EXPORT`): the peer shows a
+/// ring of copies (`plane_ring`), not the guest's own surface, so a slow release holds no guest
+/// buffer and costs only a skipped frame, and the peer's release has its own compositor's
+/// frame and its own wake to wait for, which a compositor's alone (the measures above) is not:
+/// **measured** in the VM test, a release of the window's frames came in 9 to 17 ms against half
+/// a 120 Hz refresh's 4 ms. 20 refreshes: a peer that does not release in that is stalled.
+#[cfg(target_os = "linux")]
+fn late() -> f64 {
+    if reims_vgpu_window::export_requested() { 20.0 } else { LATE }
+}
+
 /// How long after a late release's detach took effect (the window's own present after it, or the
 /// plane's unmap) the host waits for its point before it signals it itself, in refreshes: the
 /// compositor takes the change at its next refresh, within one, and releases what it showed
@@ -355,7 +366,7 @@ impl DirectRoute {
         });
         match self.off {
             Off::No => {
-                let after = refreshes(LATE, refresh);
+                let after = refreshes(late(), refresh);
                 let late = (self.replaced.iter())
                     .filter_map(|s| s.replaced_at)
                     .map(|at| now.saturating_sub(at))
@@ -420,7 +431,7 @@ impl DirectRoute {
     /// Whether the plane may still show frames: it is not known to have no peer. Before its first
     /// frame the plane has not been asked, and is taken to have one.
     pub(crate) fn peer_may_be(&self) -> bool {
-        !matches!(self.off, Off::Forced) && !self.ready.as_ref().is_some_and(Result::is_err)
+        matches!(self.off, Off::No) && !self.ready.as_ref().is_some_and(Result::is_err)
     }
 
     /// Whether the route waits on a release, the one state in which a look can answer a deadline
@@ -449,7 +460,7 @@ impl DirectRoute {
                 .filter_map(|s| s.replaced_at)
                 .min()
                 .map(|at| {
-                    at.saturating_add(refreshes(LATE, refresh))
+                    at.saturating_add(refreshes(late(), refresh))
                         .saturating_add(1)
                 }),
             Off::Late { detached_at, .. } => {
