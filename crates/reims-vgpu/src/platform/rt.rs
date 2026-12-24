@@ -34,64 +34,6 @@ fn host_memory_blocks(
 }
 
 impl ApiPlatform for RtPlatform {
-    /// The dma-buf layout of a presented surface that lies in place over imported host pages,
-    /// linear, where a peer takes the window's frames (`REIMS_VGPU_WINDOW_EXPORT`): the shape of
-    /// a surface on a GPU whose memory is the host's (`ApiPlatform::shapes_in_place`) is a linear
-    /// image over the pages of the guest's surface, which are the pixels. `None` for any other
-    /// surface, and for every surface where no peer was asked for, so nothing changes.
-    #[cfg(target_os = "linux")]
-    fn exported_plane(texture: &<Self as Platform>::Texture) -> Option<ExportedPlane> {
-        use reims_vgpu_vulkan::core::platform::resource::Texture as _;
-        if !reims_vgpu_window::export_requested() {
-            return None;
-        }
-        let Some(source) = texture.plane_source() else {
-            // Counted, so a log says the surface lay in no pages of its own (a copy, a tiled
-            // image, or no buffer under it): the plane then never has it.
-            reims_vgpu_vulkan::answer::count_kind("window-export-no-pages");
-            return None;
-        };
-        let (width, height) = (texture.width(), texture.height());
-        let stride = source.length.checked_div(height)?;
-        let page = reims_vgpu_vulkan::os::host_page_size();
-        let offset = source.first.as_ptr().addr().to_u64() % page;
-        Some(ExportedPlane {
-            key: source.key,
-            life: source.life,
-            layout: reims_vgpu_window::direct::PlaneLayout::single(
-                reims_vgpu_window::direct::XRGB8888,
-                0,
-                (u32::try_from(width).ok()?, u32::try_from(height).ok()?),
-                (u32::try_from(offset).ok()?, u32::try_from(stride).ok()?),
-            ),
-        })
-    }
-
-    /// A dma-buf of the whole pages the surface's bytes lie in ([`Self::exported_plane`]), made
-    /// by udmabuf of the files behind them: one dma-buf, so a surface of more runs of pages than
-    /// udmabuf's `list_limit` takes (1,024 at the stock) is refused, logged once with the counts.
-    #[cfg(target_os = "linux")]
-    fn exported_file(texture: &<Self as Platform>::Texture) -> Option<std::os::fd::OwnedFd> {
-        use reims_vgpu_vulkan::os::{LendRefusal, dma_buf_of_host};
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let source = texture.plane_source()?;
-        match dma_buf_of_host(source.first, source.length, &[(0, source.length)]) {
-            Ok(lent) => Some(lent.fd),
-            Err(why) => {
-                if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    let why = match why {
-                        LendRefusal::TooLarge { why, .. } | LendRefusal::Refused(why) => why,
-                    };
-                    log::warn!(
-                        target: "reims_vgpu::graphics",
-                        "no dma-buf of a presented surface's pages for the window's plane: {why}"
-                    );
-                }
-                None
-            }
-        }
-    }
-
     /// rt keeps no texture over a device cache's buffer: each is a view of its shape's image
     /// (`graphics::decode::surface_shapes`), and every surface is cached.
     const SURFACE_SHAPES: bool = true;

@@ -317,10 +317,6 @@ pub struct RtTexture {
     /// a command buffer's use of it syncs every byte of the buffer in a copy (`super::copied`'s
     /// `Used::texture`); unset for any other.
     two_plane: OnceLock<()>,
-    /// Its identity as a surface a window's plane shows (`plane_source`): a key no other live
-    /// texture has, and the life token the texture holds the one strong reference of; made at
-    /// the first ask, never a view's.
-    plane_id: OnceLock<(u64, Arc<()>)>,
     /// The buffer of the platform's own it lies over, a device-placed texture buffer's
     /// ([`make_texture_buffer`]), and a view's of one: held, so it goes with the last of them;
     /// unset for any other.
@@ -444,51 +440,7 @@ impl Drop for RtTexture {
     }
 }
 
-/// Where the bytes of a texture lie, for a window's plane to show them with no copy
-/// ([`RtTexture::plane_source`]).
-#[cfg(target_os = "linux")]
-pub struct PlaneSource {
-    /// The host address of the texture's first byte, in pages the platform imported in place.
-    pub first: std::ptr::NonNull<u8>,
-    /// The bytes from it that hold the texture, its rows `length / height` apart.
-    pub length: u64,
-    /// Its key, which no other live texture's is.
-    pub key: u64,
-    /// Its life: the texture holds the token's one strong reference.
-    pub life: Weak<()>,
-}
-
 impl RtTexture {
-    /// Where its bytes lie, where it lies in place over host pages (a texture over a buffer of
-    /// an import, not a copy of one, not tiled by the platform): what a window's plane gives the
-    /// compositor as a dma-buf of those pages. `None` for any other texture, a view's of a
-    /// shape's image included where its bytes are not over such a buffer.
-    #[cfg(target_os = "linux")]
-    pub fn plane_source(&self) -> Option<PlaneSource> {
-        static KEYS: AtomicU64 = AtomicU64::new(1);
-        if self.copied.get().is_some() || self.tiled.get().is_some() || self.two_plane.get().is_some()
-        {
-            return None;
-        }
-        let (buffer, bytes) = self.over.get()?;
-        let buffer = buffer.upgrade()?;
-        let at = buffer.host_contents();
-        if at.is_null() {
-            return None;
-        }
-        let first = std::ptr::NonNull::new(at.wrapping_add(bytes.start).as_ptr::<u8>())?;
-        let length = bytes.end.checked_sub(bytes.start)?;
-        let id = self
-            .plane_id
-            .get_or_init(|| (KEYS.fetch_add(1, Ordering::Relaxed), Arc::new(())));
-        Some(PlaneSource {
-            first,
-            length,
-            key: id.0,
-            life: Arc::downgrade(&id.1),
-        })
-    }
-
     /// rt's texture: a retarget's where one was made (the module's docs, "Retargets"), read by
     /// one plain atomic load.
     pub fn rt(&self) -> &rt::Texture {
@@ -705,7 +657,6 @@ impl RtObj<RtTexture> {
             copied: self.copied.clone(),
             over: self.over.clone(),
             two_plane: self.two_plane.clone(),
-            plane_id: OnceLock::new(),
             held: match self.held.get() {
                 Some(buffer) => OnceLock::from(buffer.clone_ref()),
                 None => OnceLock::new(),
@@ -1071,7 +1022,6 @@ fn answered(
         copied: OnceLock::new(),
         over: OnceLock::new(),
         two_plane: OnceLock::new(),
-        plane_id: OnceLock::new(),
         held: OnceLock::new(),
     })
 }
@@ -1139,7 +1089,6 @@ pub(super) fn drawable(
         copied: OnceLock::new(),
         over: OnceLock::new(),
         two_plane: OnceLock::new(),
-        plane_id: OnceLock::new(),
         held: OnceLock::new(),
     });
     super::fault::name_role_texture(&drawable, super::fault::Role::SwapchainImage);

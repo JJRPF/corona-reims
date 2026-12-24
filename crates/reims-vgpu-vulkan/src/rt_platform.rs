@@ -114,8 +114,6 @@ pub use render::RtRenderEncoder;
 pub use render_pipeline::RtRenderPipeline;
 pub use state::RtSampler;
 pub use texture::RtTexture;
-#[cfg(target_os = "linux")]
-pub use texture::PlaneSource;
 pub use unbuilt::Unbuilt;
 pub use unmade::{Unmade, kinds};
 
