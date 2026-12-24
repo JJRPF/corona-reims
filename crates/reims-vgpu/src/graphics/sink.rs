@@ -2080,6 +2080,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         use super::direct::{Candidate, Frame, Reason, Took};
         let answers = &self.presented.answers;
         let Some(refresh) = answers.refresh_period() else {
+            if reims_vgpu_window::export_requested() {
+                reims_vgpu_vulkan::answer::count_kind("window-ring-no-refresh");
+            }
             return Took::Today(None);
         };
         let now = answers.now().as_nanos();
@@ -2125,12 +2128,28 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         // A surface in no memory a compositor imports: copied into the ring's next free surface
         // (`plane_ring`), where a peer was asked for and may be there.
         let ringed = match (&exported, &shown) {
-            (None, Some((surface, _, _)))
-                if reims_vgpu_window::export_requested()
-                    && route.peer_may_be()
-                    && blocked_for(surface, true).is_none() =>
-            {
-                self.ring_copy(surface)
+            (None, Some((surface, _, _))) if reims_vgpu_window::export_requested() => {
+                if !route.peer_may_be() {
+                    reims_vgpu_vulkan::answer::count_kind("window-ring-no-peer");
+                    None
+                } else if let Some(why) = blocked_for(surface, true) {
+                    // Counted by reason, so the counts say why a frame took no copy.
+                    reims_vgpu_vulkan::answer::count_kind(match why {
+                        Reason::Size => "window-ring-blocked-size",
+                        Reason::Colour => "window-ring-blocked-colour",
+                        Reason::Cursor => "window-ring-blocked-cursor",
+                        Reason::Overlay => "window-ring-blocked-overlay",
+                        Reason::Format => "window-ring-blocked-format",
+                        _ => "window-ring-blocked-other",
+                    });
+                    None
+                } else {
+                    self.ring_copy(surface)
+                }
+            }
+            (None, None) if reims_vgpu_window::export_requested() => {
+                reims_vgpu_vulkan::answer::count_kind("window-ring-nothing-shown");
+                None
             }
             _ => None,
         };
