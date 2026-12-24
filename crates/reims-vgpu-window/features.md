@@ -1399,6 +1399,12 @@ and AppKit's window, the one users get, is exact at every size of the drag.
 `test: native::macos::shape_checks::sdl_live_resize_end_takes_the_next_smaller_steps`
 (the end posted on a window never ordered on screen), `manual`
 
+- `REIMS_VGPU_WINDOW_EXPORT=/path/to.sock` (Linux): the presented surface's dma-buf goes to a
+  peer process on that unix socket, with the direct route's acquire and release timelines, in
+  place of the Wayland compositor's plane; the window draws by itself while no peer is there, and
+  again when the peer goes or stops reading. The protocol is in `native/linux/socket_plane.rs`.
+  `test: native::linux::socket_plane::a_peer_gets_the_timeline_the_buffer_and_the_shows`
+
 ## Not provided
 
 - Horizontal scrolling with QEMU's `usb-tablet`, which has no horizontal

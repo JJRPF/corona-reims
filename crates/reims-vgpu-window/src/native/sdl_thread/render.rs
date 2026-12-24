@@ -114,6 +114,11 @@ impl VulkanTarget for Target {
     /// posted ([`run`]), as its Vulkan surface is.
     #[cfg(target_os = "linux")]
     fn direct_plane(&self) -> Option<Box<dyn crate::direct::DirectPlane>> {
+        // A peer on a unix socket, where `REIMS_VGPU_WINDOW_EXPORT` names one
+        // (`native/linux/socket_plane.rs`), in place of the compositor.
+        if let Some(plane) = super::super::export_plane() {
+            return Some(plane);
+        }
         // SAFETY: the window lives while the render thread holds the target (above), and longer
         // than the presenter that holds the plane.
         unsafe { super::super::direct_plane(self.0) }
