@@ -38,11 +38,12 @@ const SLOTS: usize = 3;
 const USAGE: u64 = 1 | 2 | 4 | 16;
 
 /// The DRM format a ring surface of Metal pixel format `format` is shown as, where there is one:
-/// `MTLPixelFormatBGRA8Unorm` (80) is `XRGB8888` in memory, `RGBA8Unorm` (70) `XBGR8888`.
+/// `MTLPixelFormatBGRA8Unorm` (80) and its sRGB form (81) are `XRGB8888` in memory (the bytes
+/// are the same), `RGBA8Unorm` (70) and its sRGB form (71) `XBGR8888`.
 pub(crate) fn drm_format(format: u64) -> Option<reims_vgpu_window::direct::Fourcc> {
     match format {
-        80 => Some(XRGB8888),
-        70 => Some(u32::from_le_bytes(*b"XB24")),
+        80 | 81 => Some(XRGB8888),
+        70 | 71 => Some(u32::from_le_bytes(*b"XB24")),
         _ => None,
     }
 }

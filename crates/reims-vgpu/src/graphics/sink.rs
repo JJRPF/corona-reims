@@ -2140,11 +2140,21 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 } else if let Some(why) = blocked_for(surface, true, true) {
                     // Counted by reason, so the counts say why a frame took no copy.
                     if why == Reason::Format {
-                        log::info!(
-                            target: "reims_vgpu::graphics",
-                            "the window's plane ring takes no frame of pixel format {}",
-                            surface.pixel_format()
-                        );
+                        // One count a format, named once (a handful of formats exist).
+                        static NAMED: Mutex<Vec<(u64, &'static str)>> = Mutex::new(Vec::new());
+                        let format = surface.pixel_format();
+                        let mut named = NAMED.lock();
+                        let code = match named.iter().find(|(f, _)| *f == format) {
+                            Some((_, code)) => *code,
+                            None => {
+                                let code: &'static str = Box::leak(
+                                    format!("window-ring-blocked-format-{format}").into_boxed_str(),
+                                );
+                                named.push((format, code));
+                                code
+                            }
+                        };
+                        reims_vgpu_vulkan::answer::count_kind(code);
                     }
                     reims_vgpu_vulkan::answer::count_kind(match why {
                         Reason::Size => "window-ring-blocked-size",
