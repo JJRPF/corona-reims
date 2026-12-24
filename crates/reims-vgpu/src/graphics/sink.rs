@@ -316,6 +316,10 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     /// What draws the window's overlay (the module doc): its pipelines and its image's texture,
     /// made at their first use.
     overlay: Mutex<CursorPass<P>>,
+    /// The window's plane's ring of exported surfaces (`plane_ring`), made at the first frame it
+    /// copies, again at another size.
+    #[cfg(target_os = "linux")]
+    ring: Mutex<Option<super::plane_ring::Ring<P>>>,
     /// For the tests: every colour takes the pass, with no table.
     #[cfg(test)]
     tables_off: AtomicBool,
@@ -726,6 +730,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             scanout_ramp: Kept::new(),
             cursor: Mutex::new(CursorPass::cursor()),
             overlay: Mutex::new(CursorPass::overlay()),
+            #[cfg(target_os = "linux")]
+            ring: Mutex::new(None),
             #[cfg(test)]
             tables_off: AtomicBool::new(false),
         }
@@ -2081,17 +2087,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         let shown = self.presented.shown().filter(|_| !self.shown.asleep());
         let exported = (shown.as_ref())
             .and_then(|(surface, _, _)| P::exported_plane(surface).map(|e| (surface, e)));
-        let file = || (shown.as_ref()).and_then(|(surface, _, _)| P::exported_file(surface));
-        let candidate = match (&exported, &shown) {
-            (Some((_, plane)), Some((_, _, hold))) => Some(Candidate {
-                key: plane.key,
-                life: plane.life.clone(),
-                layout: plane.layout,
-                file: &file,
-                hold: Arc::clone(hold),
-            }),
-            _ => None,
-        };
         #[expect(
             clippy::as_conversions,
             reason = "a window's size in points, from its drawable's pixels and scale: a cast saturates"
@@ -2100,7 +2095,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             (frame.drawable.0 as f64 / frame.scale).round() as u32,
             (frame.drawable.1 as f64 / frame.scale).round() as u32,
         );
-        let blocked = exported.as_ref().and_then(|(surface, _)| {
+        // What of the frame's own state rules the plane out, where it shows `surface`
+        // (`queued`: every write of its bytes is the platform's queued work).
+        let blocked_for = |surface: &P::Texture, queued: bool| {
             let whole = PixelRect {
                 x: 0,
                 y: 0,
@@ -2109,7 +2106,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             };
             let sized = (surface.width(), surface.height()) == frame.drawable;
             let (_, color) = self.presented.color();
-            let queued = (shown.as_ref()).is_some_and(|(_, _, hold)| hold.queued);
             if frame.own_pass || !sized || frame.region != whole || size.0 == 0 || size.1 == 0 {
                 Some(Reason::Size)
             } else if !color.is_identity() {
@@ -2125,6 +2121,44 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             } else {
                 None
             }
+        };
+        // A surface in no memory a compositor imports: copied into the ring's next free surface
+        // (`plane_ring`), where a peer was asked for and may be there.
+        let ringed = match (&exported, &shown) {
+            (None, Some((surface, _, _)))
+                if reims_vgpu_window::export_requested()
+                    && route.peer_may_be()
+                    && blocked_for(surface, true).is_none() =>
+            {
+                self.ring_copy(surface)
+            }
+            _ => None,
+        };
+        let ring_file = || {
+            let memory = ringed.as_ref().map(|r| &r.memory)?;
+            memory.export().ok().map(|m| m.fd)
+        };
+        let file = || (shown.as_ref()).and_then(|(surface, _, _)| P::exported_file(surface));
+        let candidate = match (&exported, &shown, &ringed) {
+            (Some((_, plane)), Some((_, _, hold)), _) => Some(Candidate {
+                key: plane.key,
+                life: plane.life.clone(),
+                layout: plane.layout,
+                file: &file,
+                hold: Arc::clone(hold),
+            }),
+            (None, _, Some(r)) => Some(Candidate {
+                key: r.key,
+                life: Arc::downgrade(&r.life),
+                layout: r.layout,
+                file: &ring_file,
+                hold: Arc::clone(&r.hold),
+            }),
+            _ => None,
+        };
+        let blocked = exported.as_ref().and_then(|(surface, _)| {
+            let queued = (shown.as_ref()).is_some_and(|(_, _, hold)| hold.queued);
+            blocked_for(surface, queued)
         });
         let took = route.frame(Frame {
             now,
@@ -2138,6 +2172,91 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             self.presented.drawn().shown_on_plane();
         }
         took
+    }
+}
+
+/// A frame copied into a slot of the plane's ring ([`ScanoutDraw::ring_copy`]).
+#[cfg(target_os = "linux")]
+struct Ringed {
+    key: u64,
+    life: Arc<()>,
+    layout: reims_vgpu_window::direct::PlaneLayout,
+    memory: Arc<dyn reims_vgpu_vulkan::core::platform::resource::SurfaceMemory>,
+    hold: Arc<DisplayHold>,
+}
+
+#[cfg(target_os = "linux")]
+impl<P: ApiPlatform> ScanoutDraw<P> {
+    /// Copies `surface`, the presented frame, on the GPU into the plane's ring's next free
+    /// surface, waits for the copy, and gives the slot (`plane_ring`); `None` where the ring is
+    /// made not, or every slot is shown or awaited (the frame is skipped, counted), or the copy
+    /// is refused. The presents the frame took are let go of as a draw's are
+    /// ([`DrawnPresents::after`]).
+    fn ring_copy(&self, surface: &P::Texture) -> Option<Ringed> {
+        use super::plane_ring::Ring;
+        use reims_vgpu_vulkan::answer::{count_kind, count_kind_by};
+        let size = (surface.width(), surface.height());
+        let mut ring = self.ring.lock();
+        if ring.as_ref().is_some_and(|r| r.size != size) {
+            // Another size: the slots the route holds stay alive with their holds until released.
+            *ring = None;
+        }
+        if ring.is_none() {
+            *ring = Ring::make(&self.device, size);
+            if ring.is_none() {
+                count_kind("window-ring-refused");
+                return None;
+            }
+        }
+        let ring = ring.as_mut()?;
+        let Some(at) = ring.free() else {
+            count_kind("window-ring-full");
+            return None;
+        };
+        let slot = &ring.slots[at];
+        let drawn = self.presented.drawn();
+        let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+        let blit = no_catch(command_buffer.blit_encoder(OnFault::Die))?;
+        let blit = Open::new(blit, end_blit::<P>);
+        let copied = no_catch(blit.get().encode(
+            OnFault::Die,
+            BlitCmd::CopyTextureRegion {
+                source_texture: surface,
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin::new(0, 0, 0),
+                source_size: MtlSize::new(size.0, size.1, 1),
+                destination_texture: &slot.texture,
+                destination_slice: 0,
+                destination_level: 0,
+                destination_origin: MtlOrigin::new(0, 0, 0),
+            },
+        ))
+        .recorded();
+        blit.end();
+        if !copied {
+            count_kind("window-ring-copy-refused");
+            return None;
+        }
+        let timed = move |info: CompletedInfo| {
+            if let Some((start, end)) = info.gpu_times_ns {
+                count_kind_by("window-ring-copy-gpu-ns", end.saturating_sub(start));
+            }
+        };
+        no_catch(command_buffer.add_completed_handler(OnFault::Die, Box::new(timed)));
+        drawn.after(&command_buffer);
+        no_catch(command_buffer.commit(OnFault::Die));
+        // The compositor reads the slot only once the GPU has written it: a frame is finished
+        // when this returns.
+        no_catch(command_buffer.wait_until_completed(OnFault::Die));
+        count_kind("window-ring-copies");
+        Some(Ringed {
+            key: slot.key,
+            life: Arc::clone(&slot.life),
+            layout: slot.layout,
+            memory: Arc::clone(&slot.memory),
+            hold: Arc::clone(&slot.hold),
+        })
     }
 }
 

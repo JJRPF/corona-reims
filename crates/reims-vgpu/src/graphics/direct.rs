@@ -417,6 +417,12 @@ impl DirectRoute {
         (next, redraw)
     }
 
+    /// Whether the plane may still show frames: it is not known to have no peer. Before its first
+    /// frame the plane has not been asked, and is taken to have one.
+    pub(crate) fn peer_may_be(&self) -> bool {
+        !matches!(self.off, Off::Forced) && !self.ready.as_ref().is_some_and(Result::is_err)
+    }
+
     /// Whether the route waits on a release, the one state in which a look can answer a deadline
     /// or ask a frame ([`DirectRoute::next_look`]), or shows a surface the display let go of,
     /// which its next look takes off: a route that does neither is not looked at, so a window

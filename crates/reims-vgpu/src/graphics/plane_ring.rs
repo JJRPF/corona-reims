@@ -1,0 +1,127 @@
+//! The window's plane's ring (`direct`): where the presented surface lies in no memory a compositor
+//! can import (on the Vulkan platform every surface is in the runtime's own device images), the
+//! frame is copied on the GPU into one of a small ring of exported surfaces, and the plane shows
+//! that. One GPU copy a frame, no readback and no copy over a network. The surfaces are made only
+//! where a peer was asked for (`REIMS_VGPU_WINDOW_EXPORT`), so nothing changes otherwise.
+//!
+//! **Linear.** `new_exported_surface` makes a linear image, the `LINEAR` modifier the compositor
+//! lists; a tiled modifier is not asked for, as rt's surface spec names none.
+//!
+//! **Never block the guest.** A slot is free once the route no longer holds its [`DisplayHold`]
+//! (the compositor released it). With no slot free the frame is skipped (counted); the guest's
+//! present is answered as a draw's is.
+//!
+//! **A finished frame.** The copy is committed after every write of the guest's surface (the
+//! present waits for them as a draw does), and is waited for before the plane shows its slot, so
+//! the compositor reads a slot only once the GPU has finished writing it.
+//!
+//! Part of this file is new for the corona fork of Reims (GPL-2.0-or-later OR LGPL-3.0-or-later,
+//! as the crate).
+
+use std::sync::Arc;
+
+use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::resource::{
+    SurfaceDesc, SurfaceHandle, SurfaceMemory, SurfacePlaneDesc,
+};
+use reims_vgpu_vulkan::core::raise::OnFault;
+use reims_vgpu_window::direct::{PlaneLayout, XRGB8888};
+
+use super::DisplayHold;
+use crate::entry::no_catch;
+
+/// How many surfaces the ring keeps: one shown, one the compositor may still read, one to write.
+const SLOTS: usize = 3;
+
+/// `ShaderRead | ShaderWrite | RenderTarget | PixelFormatView`.
+const USAGE: u64 = 1 | 2 | 4 | 16;
+
+/// `MTLPixelFormatBGRA8Unorm`.
+const BGRA8_UNORM: u64 = 80;
+
+/// Keys of the ring's slots: above any a texture's own plane names.
+static KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 62);
+
+/// One exported surface of the ring.
+pub(crate) struct Slot<P: Platform> {
+    /// The surface's texture, which a copy writes.
+    pub(crate) texture: P::Texture,
+    /// Its memory, whose file the compositor imports.
+    pub(crate) memory: Arc<dyn SurfaceMemory>,
+    /// Its key, as a candidate's.
+    pub(crate) key: u64,
+    /// Its life: the slot holds the one strong reference.
+    pub(crate) life: Arc<()>,
+    /// What the route holds while the compositor may read the slot: the slot is free when it is the
+    /// only holder left.
+    pub(crate) hold: Arc<DisplayHold>,
+    /// Its buffer's layout.
+    pub(crate) layout: PlaneLayout,
+}
+
+/// The ring, for one size of frame.
+pub(crate) struct Ring<P: Platform> {
+    /// The frame's size in pixels.
+    pub(crate) size: (u64, u64),
+    /// The slots.
+    pub(crate) slots: Vec<Slot<P>>,
+    /// Where the next search for a free slot starts, so the slots take turns.
+    next: usize,
+}
+
+impl<P: Platform> Ring<P> {
+    /// A ring of surfaces of `size` on `device`; `None` where the platform makes any not.
+    pub(crate) fn make(device: &P::Device, size: (u64, u64)) -> Option<Ring<P>> {
+        let plane = SurfacePlaneDesc {
+            pixel_format: BGRA8_UNORM,
+            width: size.0,
+            height: size.1,
+            usage: USAGE,
+            rows_below: 0,
+        };
+        let planes = [plane];
+        let desc = SurfaceDesc {
+            handle: SurfaceHandle::DmaBuf,
+            pitch_multiple: 64,
+            start_multiple: 1,
+            planes: &planes,
+        };
+        let (width, height) = (u32::try_from(size.0).ok()?, u32::try_from(size.1).ok()?);
+        let mut slots = Vec::with_capacity(SLOTS);
+        for _ in 0..SLOTS {
+            let made = no_catch(device.new_exported_surface(OnFault::Die, &desc))?;
+            let texture = made.planes.into_iter().next()?;
+            let pitch = made.memory.layout().first()?.row_pitch;
+            let layout = PlaneLayout::single(
+                XRGB8888,
+                0,
+                (width, height),
+                (0, u32::try_from(pitch).ok()?),
+            );
+            slots.push(Slot {
+                texture,
+                memory: made.memory,
+                key: KEYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                life: Arc::new(()),
+                hold: Arc::new(DisplayHold::of_no_block()),
+                layout,
+            });
+        }
+        Some(Ring {
+            size,
+            slots,
+            next: 0,
+        })
+    }
+
+    /// The index of a slot no one holds, taking turns; `None` where all are shown or awaited.
+    pub(crate) fn free(&mut self) -> Option<usize> {
+        let n = self.slots.len();
+        let at = (0..n)
+            .map(|i| (self.next + i) % n)
+            .find(|&i| Arc::strong_count(&self.slots[i].hold) == 1)?;
+        self.next = (at + 1) % n;
+        Some(at)
+    }
+}

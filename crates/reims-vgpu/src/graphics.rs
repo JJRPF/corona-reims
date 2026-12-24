@@ -214,6 +214,8 @@ mod guest_drivers;
 #[cfg(any(target_os = "linux", windows))]
 mod nvidia;
 mod present;
+#[cfg(target_os = "linux")]
+mod plane_ring;
 mod read;
 mod rt_window;
 mod sink;
