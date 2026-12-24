@@ -2111,6 +2111,17 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let sized = ring || (surface.width(), surface.height()) == frame.drawable;
             let (_, color) = self.presented.color();
             if frame.own_pass || !sized || frame.region != whole || size.0 == 0 || size.1 == 0 {
+                if ring {
+                    reims_vgpu_vulkan::answer::count_kind(if frame.own_pass {
+                        "window-ring-size-own-pass"
+                    } else if !sized {
+                        "window-ring-size-unsized"
+                    } else if frame.region != whole {
+                        "window-ring-size-region"
+                    } else {
+                        "window-ring-size-points"
+                    });
+                }
                 Some(Reason::Size)
             } else if !ring && !color.is_identity() {
                 Some(Reason::Colour)
