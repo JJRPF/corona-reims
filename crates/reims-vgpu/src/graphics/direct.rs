@@ -132,6 +132,10 @@ fn late() -> f64 {
 /// leave a whole refresh over that.
 pub(crate) const FORCE: f64 = 2.0;
 
+/// How long after a late release's detach a plane whose peer recovers alone is shown on again, in
+/// refreshes (a stalled peer is not asked at once again).
+pub(crate) const RECOVER: f64 = 30.0;
+
 /// How long after a late release's detach the window's own present may take to apply it, in
 /// refreshes, before the route unmaps the plane itself ([`DirectPlane::unmap`]). **Inferred**:
 /// the detach is applied with the window surface's next commit, which the frame of the window's
@@ -324,6 +328,9 @@ pub(crate) struct DirectRoute {
     /// The feedback serial when the route was forced off: a later one (a peer of a socket plane
     /// that said hello again) lets it show frames again.
     forced_serial: u64,
+    /// The time and refresh of the latest tick, for the route's decisions between ticks.
+    now_seen: u64,
+    refresh_seen: u64,
     /// The kinds of line the route has logged: each once a route, counted every time.
     logged: Vec<&'static str>,
 }
@@ -343,6 +350,8 @@ impl DirectRoute {
             applied: None,
             serial: 0,
             forced_serial: 0,
+            now_seen: 0,
+            refresh_seen: 0,
             logged: Vec::new(),
         }
     }
@@ -360,6 +369,8 @@ impl DirectRoute {
     /// Reads the compositor's releases at `now`, a refresh `refresh` nanoseconds, and acts on a
     /// late one (the module doc, "A release that comes late" and "A release that never comes").
     pub(crate) fn tick(&mut self, now: u64, refresh: u64) {
+        self.now_seen = now;
+        self.refresh_seen = refresh;
         let plane = &mut self.plane;
         self.replaced.retain(|s| {
             let released = plane.released(s.id, s.point);
@@ -448,7 +459,8 @@ impl DirectRoute {
         };
         self.ready.as_ref().is_some_and(Result::is_ok)
             && self.replaced.is_empty()
-            && self.plane.feedback().map(|f| f.serial).is_some_and(|now| now > after)
+            && (self.plane.recovers_alone()
+                || self.plane.feedback().map(|f| f.serial).is_some_and(|now| now > after))
     }
 
     /// Whether the route waits on a release, the one state in which a look can answer a deadline
@@ -628,12 +640,17 @@ impl DirectRoute {
                 }
                 self.off = Off::No;
             }
-            Off::Late { serial, .. } => {
+            Off::Late { serial, detached_at } => {
                 let fresh = (self.ready.as_ref().is_some_and(Result::is_ok))
                     .then(|| self.plane.feedback().map(|f| f.serial))
                     .flatten()
                     .is_some_and(|now| now > serial);
-                if !fresh || !self.replaced.is_empty() {
+                // A plane whose peer shows again when asked comes back with no feedback, a
+                // short while after the detach (so a stalled peer is not asked at once again).
+                let alone = self.plane.recovers_alone()
+                    && self.ready.as_ref().is_some_and(Result::is_ok)
+                    && self.now_seen >= detached_at.saturating_add(refreshes(RECOVER, self.refresh_seen));
+                if !(fresh || alone) || !self.replaced.is_empty() {
                     return Err(Reason::LateRelease);
                 }
                 self.off = Off::No;

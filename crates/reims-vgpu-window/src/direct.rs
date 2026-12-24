@@ -172,6 +172,14 @@ pub trait DirectPlane: Send {
     /// feedback for the plane's surface; `None` before its first. Once ready only.
     fn feedback(&mut self) -> Option<&Feedback>;
 
+    /// Whether the plane's peer takes the plane's detach as it is and shows again when asked:
+    /// where it does, a route that went off for a late release (the peer stalled, then let go)
+    /// comes back once every surface it held is released, with no new compositor feedback (a
+    /// socket plane's peer sends none). Default: no, as a compositor's plane waits for its feedback.
+    fn recovers_alone(&self) -> bool {
+        false
+    }
+
     /// Takes the compositor's events read so far, waiting for none, and answers how many it took
     /// and how many format tables' files among them: the plane's own queue holds each event the
     /// compositor sends until it is taken, so the route takes them at every frame and look,

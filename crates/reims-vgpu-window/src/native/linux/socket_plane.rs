@@ -392,6 +392,10 @@ impl DirectPlane for SocketPlane {
         }
     }
 
+    fn recovers_alone(&self) -> bool {
+        true
+    }
+
     fn detach(&mut self) {
         let mut m = Vec::new();
         put_u32(&mut m, DETACH);
