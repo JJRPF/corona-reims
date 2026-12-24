@@ -161,7 +161,7 @@ fn parse_hello(b: &[u8]) -> Option<Feedback> {
     let n = u32_at(b, 16)? as usize;
     let mut formats = Vec::new();
     for i in 0..n.min(64) {
-        let at = 20 + i * 16;
+        let at = 24 + i * 16; // the header is 20 bytes, its entries start 8-aligned
         formats.push((u32_at(b, at)? as Fourcc, u64_at(b, at + 8)?));
     }
     Some(Feedback {
@@ -475,7 +475,7 @@ mod tests {
         }
         assert_eq!(unsafe { libc::connect(peer, (&raw const addr).cast(), size_of::<libc::sockaddr_un>() as u32) }, 0);
         let mut hello = Vec::new();
-        for v in [HELLO, 1, node.0, node.1, 1, crate::direct::XRGB8888, 0] {
+        for v in [HELLO, 1, node.0, node.1, 1, 0, crate::direct::XRGB8888, 0] {
             put_u32(&mut hello, v);
         }
         put_u64(&mut hello, 0);
