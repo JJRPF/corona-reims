@@ -32,3 +32,9 @@ rustflags = ["-Zthreads=0"]
 # CARGO_ENCODED_RUSTFLAGS in the environment, and the profile rustflags above add to them.
 [target.'cfg(target_arch = "aarch64")']
 rustflags = ["--cfg", "aes_armv8"]
+
+# GH-11 60 fps: the experiments' metal2vulkan (pass timing, render area hint) in place of the pinned commit.
+# `rm` these lines, or build in another checkout, for the pinned one.
+[patch."https://github.com/steelbrain/metal2vulkan"]
+metal2vulkan = { path = "../corona-m2v-fps/crates/metal2vulkan" }
+metal2vulkan-runtime = { path = "../corona-m2v-fps/crates/metal2vulkan-runtime" }
