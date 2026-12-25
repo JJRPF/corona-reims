@@ -605,7 +605,16 @@ impl Shell {
         if crate::env::settings().borderless {
             self.window.fills(os::filled_screen(self));
         } else {
-            self.window.is_on(os::screen_of(self));
+            let screen = os::screen_of(self);
+            // A screen with no pixels is an output the compositor keeps with no mode (a disabled
+            // monitor): SDL says the window is on it after a screen copy of the desktop bound every
+            // output (Hyprland, 2026-12-24), and its made-up 60 Hz took the guest's display from
+            // 144 Hz, and the page with it. A window is never on such a screen; keep the last one.
+            if screen.as_ref().is_some_and(|s| s.pixels.0 == 0 || s.pixels.1 == 0) {
+                log::info!(target: "reims_vgpu_window", "the window is said to be on a screen with no pixels ({:?}): kept on the last", screen.as_ref().map(|s| s.id));
+                return;
+            }
+            self.window.is_on(screen);
         }
     }
 
